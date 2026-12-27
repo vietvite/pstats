@@ -238,10 +238,11 @@ dependencies = [
 
 [[package]]
 name = "pstats"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "block2",
  "dispatch2",
+ "libc",
  "macmon",
  "objc2",
  "objc2-app-kit",

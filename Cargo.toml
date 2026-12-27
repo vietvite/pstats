@@ -1,6 +1,6 @@
 [package]
 name = "pstats"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.88"
 description = "Live Mac stats in the menu bar"
@@ -8,6 +8,7 @@ description = "Live Mac stats in the menu bar"
 [dependencies]
 block2 = "0.6.2"
 dispatch2 = "0.3.1"
+libc = "0.2.191"
 macmon = { version = "0.13", default-features = false }
 objc2 = "0.6.5"
 objc2-app-kit = "0.3.2"

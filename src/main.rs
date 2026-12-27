@@ -1,10 +1,19 @@
 //! Pstats: live Mac stats in the menu bar, with a panel for the details.
-mod stats;
+mod config;
+mod format;
+mod history;
+mod monitor;
+mod processes;
+mod sys;
 mod ui;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Duration;
+
+use monitor::Monitor;
+use processes::Snapshot;
 
 /// Reads the sensors off the main thread and hands each sample to the UI.
 fn sample_forever(interval: Arc<AtomicU64>) {
@@ -25,17 +34,57 @@ fn sample_forever(interval: Arc<AtomicU64>) {
     }
 }
 
+/// Lists the busiest processes for whichever detail view is open. `views` says when that changes.
+fn watch_processes(views: Receiver<Option<&'static dyn Monitor>>, interval: Arc<AtomicU64>) {
+    let mut open: Option<(&'static dyn Monitor, Snapshot)> = None;
+    loop {
+        let wait = match open {
+            None => views.recv().map_err(RecvTimeoutError::from),
+            Some(_) => views.recv_timeout(Duration::from_secs(interval.load(Ordering::Relaxed))),
+        };
+        match wait {
+            Err(RecvTimeoutError::Disconnected) => return,
+            Ok(None) => open = None,
+            Ok(Some(monitor)) => {
+                let first = Snapshot::take(monitor.processes());
+                // Rates take a second reading. The first ones should not wait for a slow refresh.
+                match first.top(None) {
+                    Some(top) => ui::on_main(move |app| app.show_processes(monitor, top)),
+                    None => std::thread::sleep(Duration::from_secs(1)),
+                }
+                open = Some((monitor, first));
+                refresh(&mut open);
+            }
+            Err(RecvTimeoutError::Timeout) => refresh(&mut open),
+        }
+    }
+}
+
+fn refresh(open: &mut Option<(&'static dyn Monitor, Snapshot)>) {
+    let Some((monitor, before)) = open else { return };
+    let (monitor, now) = (*monitor, Snapshot::take(monitor.processes()));
+    let top = now.top(Some(before)).unwrap_or_default();
+    *before = now;
+    ui::on_main(move |app| app.show_processes(monitor, top));
+}
+
 /// `pstats --print` shows one sample in the terminal, to check the sensors without the UI.
 fn print_sample() -> Result<(), Box<dyn std::error::Error>> {
     let mut s = macmon::Sampler::new()?;
     println!("{}", s.get_soc_info().chip_name);
     let m = s.get_metrics(1000)?;
-    for stat in &stats::STATS {
-        let c = stats::chip(stat.id, &m);
-        println!("{:9} {:8} {}", stat.id, c.top, c.low);
+    for (monitor, item) in monitor::items() {
+        println!("{:9} {}", item.id, monitor.chip(item.id, &m).spoken());
     }
     println!("watts     system {:.1}, chip {:.1}, CPU {:.1}, GPU {:.1}", m.sys_power, m.chip_power, m.cpu_power, m.gpu_power);
-    println!("{}", stats::verdict(&m, &Default::default()).0);
+    for monitor in monitor::ALL {
+        let before = Snapshot::take(monitor.processes());
+        std::thread::sleep(Duration::from_secs(1));
+        println!("{}, top 3:", monitor.name());
+        for p in Snapshot::take(monitor.processes()).top(Some(&before)).unwrap_or_default().iter().take(3) {
+            println!("  {:28} {}", p.name, p.values.join("  "));
+        }
+    }
     Ok(())
 }
 
@@ -43,6 +92,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::args().nth(1).as_deref() == Some("--print") {
         return print_sample();
     }
-    ui::run(sample_forever);
+    ui::run(ui::Jobs { sample: sample_forever, watch_processes });
     Ok(())
 }
