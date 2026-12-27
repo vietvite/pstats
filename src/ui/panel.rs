@@ -38,6 +38,8 @@ const ARROW: f64 = 16.0;
 pub struct Ivars {
     /// The pointer, while it is over the panel.
     pointer: Cell<Option<NSPoint>>,
+    /// The top of the list card, when there is one.
+    list: Cell<Option<f64>>,
     /// One see-through button over each row, in the order of `ALL`, for clicks, keys and VoiceOver.
     rows: Vec<Retained<NSButton>>,
     /// The same over each line of the app list.
@@ -113,6 +115,7 @@ impl PanelView {
         quit.setKeyEquivalentModifierMask(NSEventModifierFlags::Command);
         let this = Self::alloc(mtm).set_ivars(Ivars {
             pointer: Cell::new(None),
+            list: Cell::new(None),
             rows,
             apps: (0..TOP).map(|i| cover(sel!(openApp:), i)).collect(),
             back: button("", sel!(goBack:)),
@@ -131,7 +134,11 @@ impl PanelView {
         this
     }
 
-    fn point_at(&self, p: Option<NSPoint>) {
+    pub fn is_pointing_at_list(&self) -> bool {
+        self.ivars().pointer.get().zip(self.ivars().list.get()).is_some_and(|(p, top)| p.y >= top)
+    }
+
+    pub fn point_at(&self, p: Option<NSPoint>) {
         self.ivars().pointer.set(p);
         self.setNeedsDisplay(true);
     }
@@ -146,12 +153,14 @@ impl PanelView {
         iv.footer.iter().for_each(|b| b.setHidden(!is_rows));
         iv.back.setHidden(is_rows);
         let list = match &*view {
+            View::Rows => None,
             View::Detail(m) => Some(list_top(&m.detail(app.ivars().history.borrow().latest()))),
-            _ => None,
+            View::App(..) => Some(TOP_CARD + HEAD + 8.0),
         };
+        iv.list.set(list);
         let mut shown = busiest(apps.as_deref().unwrap_or_default());
         for (i, b) in iv.apps.iter().enumerate() {
-            let line = list.zip(shown.next());
+            let line = list.filter(|_| matches!(*view, View::Detail(_))).zip(shown.next());
             place(b, line.map(|(top, _)| rect(PAD, line_top(top, i), FULL, LINE)));
             if let Some((_, a)) = line {
                 b.setAccessibilityLabel(Some(&NSString::from_str(&format!("{} processes", a.owner.name))));
@@ -171,7 +180,7 @@ impl PanelView {
             View::App(monitor, name) => {
                 self.show_back(monitor.name());
                 let n = find(apps.as_deref(), name).map_or(1, |a| a.processes.len());
-                TOP_CARD + HEAD + 8.0 + list_height(n.min(PROCESSES), n > PROCESSES) + PAD
+                list.unwrap_or(0.0) + list_height(n.min(PROCESSES), n > PROCESSES) + PAD
             }
         };
         self.setNeedsDisplay(true);
@@ -200,7 +209,7 @@ fn find<'a>(apps: Option<&'a [processes::App]>, name: &str) -> Option<&'a proces
 fn spoken(app: &App) -> String {
     let (history, config) = (app.ivars().history.borrow(), app.ivars().config.borrow());
     let (m, apps) = (history.latest(), app.ivars().apps.borrow());
-    let line = |name: &str, u: &Usage| format!("{name} {}", u.values.join(" "));
+    let line = |name: &str, u: &Usage| format!("{name} {}", u.spoken());
     let all: Vec<String> = match &*app.ivars().view.borrow() {
         View::Rows => {
             let on = items().filter(|(monitor, _)| config.is_on(*monitor));
@@ -327,7 +336,7 @@ fn draw_detail(charts: &Charts, monitor: &dyn Monitor, apps: Option<&[processes:
         left = (left + 24.0 * tier.loads.len() as f64).max(name) + 16.0;
     }
 
-    let table = Table::new(monitor.processes(), list, list_height(TOP, false), ARROW);
+    let table = Table::new(monitor.processes(), list, list_height(TOP, false), ARROW, true);
     table.heading(monitor.processes().title);
     match apps {
         None => table.message("Measuring…"),
@@ -337,7 +346,8 @@ fn draw_detail(charts: &Charts, monitor: &dyn Monitor, apps: Option<&[processes:
             icon(&a.owner.kind, rect(table.x, y + 3.5, 18.0, 18.0));
             let (left, edge) = (table.x + 26.0, table.names_end());
             let end = text_within(&a.owner.name, left, y + 4.0, edge - left, 13.0, regular(), &ink()) + 7.0;
-            if edge - end > 24.0 {
+            // Three columns leave no room for more than the name.
+            if table.columns.len() < 3 && edge - end > 24.0 {
                 text_within(&a.about(), end, y + 5.0, edge - end, 12.0, regular(), &muted());
             }
             chevron(table.x + FULL - 2.0 * INSET, y + LINE / 2.0);
@@ -358,16 +368,16 @@ fn draw_app(list: &ProcessList, name: &str, app: Option<&processes::App>) {
     };
     icon(&app.owner.kind, rect(x, y + 12.0, 36.0, 36.0));
     let mut end = right;
-    let size = if list.columns.len() > 1 { 16.0 } else { 20.0 };
-    for (label, value) in list.columns.iter().zip(&app.usage.values).rev() {
-        let w = text_right(value, end, y + 28.0, size, semibold(), &ink());
+    let size = if list.columns.len() > 1 || app.usage.minute.is_some() { 16.0 } else { 20.0 };
+    let table = Table::new(list, top, list_height(app.processes.len().min(PROCESSES), app.processes.len() > PROCESSES), 0.0, false);
+    for ((label, _), (value, _)) in table.columns.iter().zip(table.cells(&app.usage)).rev() {
+        let w = text_right(&value, end, y + 28.0, size, semibold(), &ink());
         end -= w.max(text_right(label, end, y + 11.0, 12.0, regular(), &muted())) + 18.0;
     }
     text_within(name, x + 48.0, y + 12.0, end - x - 48.0, 15.0, semibold(), &ink());
     text(&app.count(), x + 48.0, y + 32.0, 12.0, regular(), &muted());
 
     let n = app.processes.len();
-    let table = Table::new(list, top, list_height(n.min(PROCESSES), n > PROCESSES), 0.0);
     table.heading("Processes");
     let ids = table.names_end();
     text_right("ID", ids, top + 11.0, 12.0, regular(), &muted());
@@ -387,16 +397,34 @@ struct Table {
     top: f64,
     /// The right edge of each column of numbers.
     columns: Vec<(&'static str, f64)>,
+    /// The width of each column.
+    column: f64,
+    /// The last column is the average of the last minute.
+    minute: bool,
 }
 
 impl Table {
-    const COLUMN: f64 = 82.0;
-
-    fn new(list: &ProcessList, top: f64, height: f64, margin: f64) -> Self {
+    /// `wide` tables have room for the last minute next to two other numbers.
+    fn new(list: &ProcessList, top: f64, height: f64, margin: f64, wide: bool) -> Self {
         card(rect(PAD, top, FULL, height), false);
-        let (right, n) = (PAD + FULL - INSET - margin, list.columns.len());
-        let columns = list.columns.iter().enumerate().map(|(i, c)| (*c, right - Self::COLUMN * (n - 1 - i) as f64)).collect();
-        Self { x: PAD + INSET, top, columns }
+        let pair = list.columns.len() > 1;
+        let (column, minute) = (if list.grows && !pair { 62.0 } else { 78.0 }, list.grows && (wide || !pair));
+        let mut names = list.columns.to_vec();
+        names.extend(minute.then_some("1 min"));
+        let (right, n) = (PAD + FULL - INSET - margin, names.len());
+        let columns = names.into_iter().enumerate().map(|(i, c)| (c, right - column * (n - 1 - i) as f64)).collect();
+        Self { x: PAD + INSET, top, columns, column, minute }
+    }
+
+    /// The text of each column, and whether it is about right now.
+    fn cells(&self, usage: &Usage) -> Vec<(String, bool)> {
+        let n = self.columns.len() - usize::from(self.minute);
+        let mut cells = match &usage.now {
+            Some(values) => values.iter().map(|v| (v.clone(), true)).collect(),
+            None => (0..n).map(|i| (if i + 1 == n { "Idle".into() } else { String::new() }, false)).collect::<Vec<_>>(),
+        };
+        cells.extend(usage.minute.iter().filter(|_| self.minute).map(|m| (m.clone(), false)));
+        cells
     }
 
     fn heading(&self, s: &str) {
@@ -412,7 +440,7 @@ impl Table {
 
     /// Where names have to end.
     fn names_end(&self) -> f64 {
-        self.columns[0].1 - Self::COLUMN + 8.0
+        self.columns[0].1 - self.column + 8.0
     }
 
     /// Draws the bar and numbers of one line and returns its top.
@@ -420,8 +448,9 @@ impl Table {
         let y = line_top(self.top, i);
         let w = (usage.share * (FULL - 2.0 * INSET + 12.0)).max(4.0);
         round_fill(rect(self.x - 6.0, y + 2.0, w, 21.0), 4.0, &tint(Tint::Main).colorWithAlphaComponent(0.25));
-        for (v, (_, right)) in usage.values.iter().zip(&self.columns) {
-            text_right(v, *right, y + 4.0, 13.0, semibold(), &ink());
+        for ((v, now), (_, right)) in self.cells(usage).iter().zip(&self.columns) {
+            let color = if v == "Idle" { muted() } else { ink() };
+            text_right(v, *right, y + 4.0, 13.0, if *now { semibold() } else { regular() }, &color);
         }
         y
     }

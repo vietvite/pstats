@@ -30,6 +30,7 @@ To add a stat, write a file in `src/monitor/` that implements `Monitor` and list
 
 ## Limits
 
+- The app lists rank by the last minute, counted from when the detail view opens. A listed app stays until it quits or 10 others have used more.
 - The app lists are read only while a detail view is open.
 - macOS hides the disk and power use of other users' processes, which include some system ones, so those lists leave them out. Power counts the CPU only.
 - macOS tells which app started a process only for your own processes. Others count for the app they sit in, or get their own row with a gear.

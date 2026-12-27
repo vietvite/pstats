@@ -14,7 +14,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Duration;
 
 use monitor::Monitor;
-use processes::Snapshot;
+use processes::Tracker;
 
 /// Reads the sensors off the main thread and hands each sample to the UI.
 fn sample_forever(interval: Arc<AtomicU64>) {
@@ -37,7 +37,7 @@ fn sample_forever(interval: Arc<AtomicU64>) {
 
 /// Lists the busiest apps for whichever detail view is open. `views` says when that changes.
 fn watch_apps(views: Receiver<Option<&'static dyn Monitor>>, interval: Arc<AtomicU64>) {
-    let mut open: Option<(&'static dyn Monitor, Snapshot)> = None;
+    let mut open: Option<(&'static dyn Monitor, Tracker)> = None;
     loop {
         let wait = match open {
             None => views.recv().map_err(RecvTimeoutError::from),
@@ -45,28 +45,18 @@ fn watch_apps(views: Receiver<Option<&'static dyn Monitor>>, interval: Arc<Atomi
         };
         match wait {
             Err(RecvTimeoutError::Disconnected) => return,
-            Ok(None) => open = None,
-            Ok(Some(monitor)) => {
-                let first = Snapshot::take(monitor.processes());
-                // Rates take a second reading. The first ones should not wait for a slow refresh.
-                match first.apps(None) {
-                    Some(apps) => ui::on_main(move |app| app.show_apps(monitor, apps)),
-                    None => std::thread::sleep(Duration::from_secs(1)),
-                }
-                open = Some((monitor, first));
-                refresh(&mut open);
-            }
-            Err(RecvTimeoutError::Timeout) => refresh(&mut open),
+            Err(RecvTimeoutError::Timeout) => {}
+            Ok(view) => open = view.map(|monitor| (monitor, Tracker::new(monitor.processes()))),
         }
+        let Some((monitor, tracker)) = &mut open else { continue };
+        let apps = tracker.update().or_else(|| {
+            // Rates take a second reading. The first ones should not wait for a slow refresh.
+            std::thread::sleep(Duration::from_secs(1));
+            tracker.update()
+        });
+        let monitor = *monitor;
+        ui::on_main(move |app| app.show_apps(monitor, apps.unwrap_or_default()));
     }
-}
-
-fn refresh(open: &mut Option<(&'static dyn Monitor, Snapshot)>) {
-    let Some((monitor, before)) = open else { return };
-    let (monitor, now) = (*monitor, Snapshot::take(monitor.processes()));
-    let apps = now.apps(Some(before)).unwrap_or_default();
-    *before = now;
-    ui::on_main(move |app| app.show_apps(monitor, apps));
 }
 
 /// `pstats --print` shows one sample in the terminal, to check the sensors without the UI.
@@ -79,12 +69,12 @@ fn print_sample() -> Result<(), Box<dyn std::error::Error>> {
     }
     println!("watts     system {:.1}, chip {:.1}, CPU {:.1}, GPU {:.1}", m.sys_power, m.chip_power, m.cpu_power, m.gpu_power);
     for monitor in monitor::ALL {
-        let before = Snapshot::take(monitor.processes());
+        let mut tracker = Tracker::new(monitor.processes());
+        tracker.update();
         std::thread::sleep(Duration::from_secs(1));
         println!("{}, top 3:", monitor.name());
-        let apps = Snapshot::take(monitor.processes()).apps(Some(&before)).unwrap_or_default();
-        for a in processes::busiest(&apps).take(3) {
-            println!("  {:28} {:22} {}", a.owner.name, a.usage.values.join("  "), a.about());
+        for a in processes::busiest(&tracker.update().unwrap_or_default()).take(3) {
+            println!("  {:28} {:36} {}", a.owner.name, a.usage.spoken(), a.about());
         }
     }
     Ok(())

@@ -23,7 +23,7 @@ pub fn find(pid: i32, name: &str) -> (Owner, String) {
     let own = sys::program(pid);
     let starter = sys::responsible(pid).filter(|&p| p != pid).and_then(sys::program);
     // Lists cut long names short, the path has all of it.
-    let program = own.as_deref().and_then(|p| p.rsplit('/').next()).unwrap_or(name).to_string();
+    let program = own.as_deref().and_then(|p| p.rsplit('/').next()).unwrap_or(name).trim_start_matches("com.apple.").to_string();
     (resolve(own.as_deref(), starter.as_deref(), &program), program)
 }
 

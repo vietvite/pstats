@@ -275,10 +275,16 @@ impl App {
         }
     }
 
-    pub fn show_apps(&self, monitor: &'static dyn Monitor, apps: Vec<processes::App>) {
+    pub fn show_apps(&self, monitor: &'static dyn Monitor, mut apps: Vec<processes::App>) {
         // A late list may belong to a view that has closed since.
         if self.ivars().view.borrow().monitor().is_some_and(|v| v.id() == monitor.id()) {
-            *self.ivars().apps.borrow_mut() = Some(apps);
+            {
+                let mut shown = self.ivars().apps.borrow_mut();
+                if let Some(shown) = shown.as_ref().filter(|_| self.popover().1.is_pointing_at_list()) {
+                    processes::hold_order(&mut apps, shown);
+                }
+                *shown = Some(apps);
+            }
             self.arrange_panel();
         }
     }
@@ -455,6 +461,7 @@ impl App {
         self.set_view(View::Rows);
         self.arrange_panel();
         let (popover, view) = self.popover();
+        view.point_at(None);
         popover.showRelativeToRect_ofView_preferredEdge(anchor, &button, NSRectEdge::MinY);
         if let Some(w) = view.window() {
             w.makeKeyWindow();
