@@ -17,14 +17,21 @@ pub enum Kind {
     Other,
 }
 
-/// The owner of a process, and the name of the program it runs. `name` is used when macOS won't
-/// say which program that is.
-pub fn find(pid: i32, name: &str) -> (Owner, String) {
+/// What a process runs.
+pub struct Program {
+    /// None when macOS won't say.
+    pub path: Option<String>,
+    pub name: String,
+    pub owner: Owner,
+}
+
+/// `name` is used when macOS won't say which program it is.
+pub fn find(pid: i32, name: &str) -> Program {
     let own = sys::program(pid);
     let starter = sys::responsible(pid).filter(|&p| p != pid).and_then(sys::program);
     // Lists cut long names short, the path has all of it.
-    let program = own.as_deref().and_then(|p| p.rsplit('/').next()).unwrap_or(name).trim_start_matches("com.apple.").to_string();
-    (resolve(own.as_deref(), starter.as_deref(), &program), program)
+    let name = own.as_deref().and_then(|p| p.rsplit('/').next()).unwrap_or(name).trim_start_matches("com.apple.").to_string();
+    Program { owner: resolve(own.as_deref(), starter.as_deref(), &name), path: own, name }
 }
 
 /// macOS holds an app responsible for its helpers and for what runs in it, such as Safari for web
