@@ -1,4 +1,5 @@
-//! The panel under the menu bar: a row for each stat, and a detail view for the one that is opened.
+//! The panel under the menu bar: a row for each stat, the detail view of one, and the processes of one
+//! app in it.
 use std::cell::Cell;
 use std::time::Instant;
 
@@ -8,11 +9,11 @@ use objc2_app_kit::*;
 use objc2_foundation::*;
 
 use super::draw::*;
-use super::{App, with_app};
+use super::{App, View, with_app};
 use crate::format::{percent, rate};
 use crate::history::{History, WINDOW};
 use crate::monitor::*;
-use crate::processes::{Process, TOP};
+use crate::processes::{self, ProcessList, TOP, Usage, busiest};
 
 const WIDTH: f64 = 420.0;
 const PAD: f64 = 10.0;
@@ -24,14 +25,23 @@ const FULL: f64 = WIDTH - 2.0 * PAD;
 const METER: f64 = 46.0;
 const CHART: f64 = 164.0;
 const CORES: f64 = 66.0;
-const PROCESS: f64 = 25.0;
-const LIST: f64 = 40.0 + PROCESS * TOP as f64;
+const LINE: f64 = 25.0;
+/// The top of the first card under the title.
+const TOP_CARD: f64 = 2.0 * PAD + BUTTON - 2.0;
+/// The card at the top of an app's view.
+const HEAD: f64 = 60.0;
+/// The most processes shown for one app.
+const PROCESSES: usize = 20;
+/// The right edge of the numbers in a list whose rows open something.
+const ARROW: f64 = 16.0;
 
 pub struct Ivars {
     /// The pointer, while it is over the panel.
     pointer: Cell<Option<NSPoint>>,
     /// One see-through button over each row, in the order of `ALL`, for clicks, keys and VoiceOver.
     rows: Vec<Retained<NSButton>>,
+    /// The same over each line of the app list.
+    apps: Vec<Retained<NSButton>>,
     back: Retained<NSButton>,
     /// Settings and Quit.
     footer: [Retained<NSButton>; 2],
@@ -70,9 +80,11 @@ define_class!(
         fn draw(&self, _: NSRect) {
             with_app(|a| {
                 let chart = Charts { history: &a.ivars().history.borrow(), now: Instant::now(), pointer: self.ivars().pointer.get() };
-                match a.ivars().view.get() {
-                    Some(monitor) => draw_detail(&chart, monitor, a.ivars().processes.borrow().as_deref()),
-                    None => draw_rows(a, &chart),
+                let apps = a.ivars().apps.borrow();
+                match &*a.ivars().view.borrow() {
+                    View::Rows => draw_rows(a, &chart),
+                    View::Detail(monitor) => draw_detail(&chart, *monitor, apps.as_deref()),
+                    View::App(monitor, name) => draw_app(monitor.processes(), name, find(apps.as_deref(), name)),
                 }
             });
         }
@@ -85,10 +97,14 @@ impl PanelView {
         let button = |title: &str, action| unsafe {
             NSButton::buttonWithTitle_target_action(&NSString::from_str(title), Some(app), Some(action), mtm)
         };
-        let rows = ALL.iter().enumerate().map(|(i, m)| {
-            let b = button("", sel!(openDetail:));
+        let cover = |action, place: usize| {
+            let b = button("", action);
             b.setTransparent(true);
-            b.setTag(i as isize);
+            b.setTag(place as isize);
+            b
+        };
+        let rows = ALL.iter().enumerate().map(|(i, m)| {
+            let b = cover(sel!(openDetail:), i);
             b.setAccessibilityLabel(Some(&NSString::from_str(&format!("{} details", m.name()))));
             b
         }).collect();
@@ -98,12 +114,13 @@ impl PanelView {
         let this = Self::alloc(mtm).set_ivars(Ivars {
             pointer: Cell::new(None),
             rows,
-            back: button("‹ All stats", sel!(closeDetail:)),
+            apps: (0..TOP).map(|i| cover(sel!(openApp:), i)).collect(),
+            back: button("", sel!(goBack:)),
             footer: [button("Settings", sel!(openSettings:)), quit],
         });
         let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] };
         let iv = this.ivars();
-        iv.rows.iter().chain([&iv.back]).chain(&iv.footer).for_each(|b| this.addSubview(b));
+        iv.rows.iter().chain(&iv.apps).chain([&iv.back]).chain(&iv.footer).for_each(|b| this.addSubview(b));
         let options = NSTrackingAreaOptions::MouseMoved | NSTrackingAreaOptions::MouseEnteredAndExited
             | NSTrackingAreaOptions::ActiveAlways | NSTrackingAreaOptions::InVisibleRect;
         let area = unsafe {
@@ -121,50 +138,89 @@ impl PanelView {
 
     /// Puts the buttons in place for the current view and returns the size it needs.
     pub fn arrange(&self, app: &App) -> NSSize {
-        let iv = self.ivars();
-        let view = app.ivars().view.get();
-        let rows = rows(app);
+        let (iv, view, apps) = (self.ivars(), app.ivars().view.borrow(), app.ivars().apps.borrow());
+        let (is_rows, rows) = (matches!(*view, View::Rows), rows(app));
         for (b, m) in iv.rows.iter().zip(ALL) {
-            let place = rows.iter().find(|(r, _)| view.is_none() && r.id() == m.id());
-            b.setHidden(place.is_none());
-            if let Some((_, r)) = place {
-                b.setFrame(*r);
+            place(b, rows.iter().find(|(r, _)| is_rows && r.id() == m.id()).map(|(_, r)| *r));
+        }
+        iv.footer.iter().for_each(|b| b.setHidden(!is_rows));
+        iv.back.setHidden(is_rows);
+        let list = match &*view {
+            View::Detail(m) => Some(list_top(&m.detail(app.ivars().history.borrow().latest()))),
+            _ => None,
+        };
+        let mut shown = busiest(apps.as_deref().unwrap_or_default());
+        for (i, b) in iv.apps.iter().enumerate() {
+            let line = list.zip(shown.next());
+            place(b, line.map(|(top, _)| rect(PAD, line_top(top, i), FULL, LINE)));
+            if let Some((_, a)) = line {
+                b.setAccessibilityLabel(Some(&NSString::from_str(&format!("{} processes", a.owner.name))));
             }
         }
-        iv.back.setHidden(view.is_none());
-        iv.back.setFrame(rect(PAD, PAD, 92.0, BUTTON));
-        iv.footer.iter().for_each(|b| b.setHidden(view.is_some()));
-        let height = match view {
-            Some(m) => list_top(&m.detail(app.ivars().history.borrow().latest())) + LIST + PAD,
-            None => {
+        let height = match &*view {
+            View::Rows => {
                 let y = rows.last().map_or(PAD + 40.0, |(_, r)| r.max().y + GAP);
                 iv.footer[0].setFrame(rect(PAD, y, 84.0, BUTTON));
                 iv.footer[1].setFrame(rect(WIDTH - PAD - 64.0, y, 64.0, BUTTON));
                 y + BUTTON + PAD
             }
+            View::Detail(_) => {
+                self.show_back("All stats");
+                list.unwrap_or(0.0) + list_height(TOP, false) + PAD
+            }
+            View::App(monitor, name) => {
+                self.show_back(monitor.name());
+                let n = find(apps.as_deref(), name).map_or(1, |a| a.processes.len());
+                TOP_CARD + HEAD + 8.0 + list_height(n.min(PROCESSES), n > PROCESSES) + PAD
+            }
         };
         self.setNeedsDisplay(true);
         NSSize::new(WIDTH, height)
     }
+
+    fn show_back(&self, to: &str) {
+        let back = &self.ivars().back;
+        back.setTitle(&NSString::from_str(&format!("‹ {to}")));
+        back.sizeToFit();
+        back.setFrame(rect(PAD, PAD, back.frame().size.width, BUTTON));
+    }
+}
+
+fn place(b: &NSButton, r: Option<NSRect>) {
+    b.setHidden(r.is_none());
+    if let Some(r) = r {
+        b.setFrame(r);
+    }
+}
+
+fn find<'a>(apps: Option<&'a [processes::App]>, name: &str) -> Option<&'a processes::App> {
+    apps?.iter().find(|a| a.owner.name == name)
 }
 
 fn spoken(app: &App) -> String {
     let (history, config) = (app.ivars().history.borrow(), app.ivars().config.borrow());
-    let m = history.latest();
-    match app.ivars().view.get() {
-        Some(monitor) => {
+    let (m, apps) = (history.latest(), app.ivars().apps.borrow());
+    let line = |name: &str, u: &Usage| format!("{name} {}", u.values.join(" "));
+    let all: Vec<String> = match &*app.ivars().view.borrow() {
+        View::Rows => {
+            let on = items().filter(|(monitor, _)| config.is_on(*monitor));
+            on.map(|(monitor, i)| format!("{} {}: {}", monitor.name(), i.name, monitor.chip(i.id, m).spoken())).collect()
+        }
+        View::Detail(monitor) => {
             let d = monitor.detail(m);
             let mut all = vec![format!("{} {}", monitor.name(), d.value)];
             all.extend(d.facts.iter().map(|f| format!("{} {}", f.label, f.value)));
             all.push(monitor.processes().title.into());
-            all.extend(app.ivars().processes.borrow().iter().flatten().map(|p| format!("{} {}", p.name, p.values.join(" "))));
-            all.join(", ")
+            all.extend(busiest(apps.as_deref().unwrap_or_default()).map(|a| line(&a.owner.name, &a.usage)));
+            all
         }
-        None => {
-            let on = items().filter(|(monitor, _)| config.is_on(*monitor));
-            on.map(|(monitor, i)| format!("{} {}: {}", monitor.name(), i.name, monitor.chip(i.id, m).spoken())).collect::<Vec<_>>().join(", ")
-        }
-    }
+        View::App(_, name) => match find(apps.as_deref(), name) {
+            Some(a) => [line(name, &a.usage), a.count()].into_iter()
+                .chain(a.processes.iter().take(PROCESSES).map(|p| line(&p.name, &p.usage))).collect(),
+            None => vec![format!("{name} isn't running")],
+        },
+    };
+    all.join(", ")
 }
 
 /// The place of each visible row.
@@ -202,23 +258,38 @@ fn draw_rows(app: &App, charts: &Charts) {
                 text_right(&m.ends[1], right, y + 43.0, 12.0, regular(), &muted());
             }
         }
-        let (tip, middle) = (r.max().x - 12.0, y + ROW / 2.0);
-        line(&[NSPoint::new(tip - 4.0, middle - 5.0), NSPoint::new(tip, middle), NSPoint::new(tip - 4.0, middle + 5.0)], 1.6, &muted());
+        chevron(r.max().x - 12.0, y + ROW / 2.0);
     }
 }
 
-/// The top of the process list in a detail view.
+/// The top of the app list in a detail view.
 fn list_top(d: &Detail) -> f64 {
     let part = |shown, h| if shown { h } else { 0.0 };
-    2.0 * PAD + BUTTON - 2.0 + 56.0 + part(d.meter.is_some(), METER) + part(d.chart.is_some(), CHART) + part(!d.cores.is_empty(), CORES) + 8.0
+    TOP_CARD + 56.0 + part(d.meter.is_some(), METER) + part(d.chart.is_some(), CHART) + part(!d.cores.is_empty(), CORES) + 8.0
 }
 
-fn draw_detail(charts: &Charts, monitor: &dyn Monitor, processes: Option<&[Process]>) {
-    let d = monitor.detail(charts.history.latest());
-    let name = styled(monitor.name(), 14.0, semibold(), &ink());
-    name.drawAtPoint(NSPoint::new((WIDTH - name.size().width) / 2.0, PAD + 6.0));
+/// The height of a list card, with or without a last line that says how many more there are.
+fn list_height(lines: usize, more: bool) -> f64 {
+    40.0 + LINE * (lines + usize::from(more)) as f64
+}
 
-    let (top, list) = (2.0 * PAD + BUTTON - 2.0, list_top(&d));
+/// The top of one line in the list card that starts at `list`.
+fn line_top(list: f64, i: usize) -> f64 {
+    list + 32.0 + LINE * i as f64
+}
+
+/// The title of a view, in the middle unless the back button is in the way.
+fn title(s: &str, back: f64) {
+    let w = styled(s, 14.0, semibold(), &ink()).size().width;
+    let x = ((WIDTH - w) / 2.0).max(back + 10.0);
+    text_within(s, x, PAD + 6.0, WIDTH - PAD - x, 14.0, semibold(), &ink());
+}
+
+fn draw_detail(charts: &Charts, monitor: &dyn Monitor, apps: Option<&[processes::App]>) {
+    let d = monitor.detail(charts.history.latest());
+    title(monitor.name(), 110.0);
+
+    let (top, list) = (TOP_CARD, list_top(&d));
     card(rect(PAD, top, FULL, list - 8.0 - top), false);
     let (x, right) = (PAD + INSET, WIDTH - PAD - INSET);
     let mut y = top + 12.0;
@@ -256,30 +327,103 @@ fn draw_detail(charts: &Charts, monitor: &dyn Monitor, processes: Option<&[Proce
         left = (left + 24.0 * tier.loads.len() as f64).max(name) + 16.0;
     }
 
-    draw_processes(monitor.processes(), processes, rect(PAD, list, FULL, LIST));
+    let table = Table::new(monitor.processes(), list, list_height(TOP, false), ARROW);
+    table.heading(monitor.processes().title);
+    match apps {
+        None => table.message("Measuring…"),
+        Some(all) if busiest(all).next().is_none() => table.message("Nothing is using it right now."),
+        Some(all) => for (i, a) in busiest(all).enumerate() {
+            let y = table.line(i, &a.usage);
+            icon(&a.owner.kind, rect(table.x, y + 3.5, 18.0, 18.0));
+            let (left, edge) = (table.x + 26.0, table.names_end());
+            let end = text_within(&a.owner.name, left, y + 4.0, edge - left, 13.0, regular(), &ink()) + 7.0;
+            if edge - end > 24.0 {
+                text_within(&a.about(), end, y + 5.0, edge - end, 12.0, regular(), &muted());
+            }
+            chevron(table.x + FULL - 2.0 * INSET, y + LINE / 2.0);
+        },
+    }
 }
 
-fn draw_processes(list: &crate::processes::ProcessList, processes: Option<&[Process]>, r: NSRect) {
-    const COLUMN: f64 = 88.0;
-    card(r, false);
-    let (x, right, y) = (r.origin.x + INSET, r.max().x - INSET, r.origin.y);
-    let column = |i: usize| right - COLUMN * (list.columns.len() - 1 - i) as f64;
-    text(list.title, x, y + 10.0, 13.0, semibold(), &ink());
-    for (i, c) in list.columns.iter().enumerate() {
-        text_right(c, column(i), y + 11.0, 12.0, regular(), &muted());
+/// The processes of one app.
+fn draw_app(list: &ProcessList, name: &str, app: Option<&processes::App>) {
+    title(name, 170.0);
+    let head = rect(PAD, TOP_CARD, FULL, HEAD);
+    card(head, false);
+    let (x, y, right) = (head.origin.x + INSET, head.origin.y, head.max().x - INSET);
+    let top = y + HEAD + 8.0;
+    let Some(app) = app else {
+        text(&format!("{name} isn't running."), x, y + 21.0, 13.0, regular(), &muted());
+        return;
+    };
+    icon(&app.owner.kind, rect(x, y + 12.0, 36.0, 36.0));
+    let mut end = right;
+    let size = if list.columns.len() > 1 { 16.0 } else { 20.0 };
+    for (label, value) in list.columns.iter().zip(&app.usage.values).rev() {
+        let w = text_right(value, end, y + 28.0, size, semibold(), &ink());
+        end -= w.max(text_right(label, end, y + 11.0, 12.0, regular(), &muted())) + 18.0;
     }
-    let top = y + 32.0;
-    match processes {
-        None => { text("Measuring…", x, top + 4.0, 13.0, regular(), &muted()); }
-        Some([]) => { text("Nothing is using it right now.", x, top + 4.0, 13.0, regular(), &muted()); }
-        Some(all) => for (n, p) in all.iter().enumerate() {
-            let y = top + PROCESS * n as f64;
-            round_fill(rect(x - 6.0, y + 2.0, (p.share * (right - x + 12.0)).max(4.0), 21.0), 4.0, &tint(Tint::Main).colorWithAlphaComponent(0.25));
-            text_within(&p.name, x, y + 4.0, column(0) - COLUMN + 12.0 - x, 13.0, &ink());
-            for (i, v) in p.values.iter().enumerate() {
-                text_right(v, column(i), y + 4.0, 13.0, semibold(), &ink());
-            }
-        },
+    text_within(name, x + 48.0, y + 12.0, end - x - 48.0, 15.0, semibold(), &ink());
+    text(&app.count(), x + 48.0, y + 32.0, 12.0, regular(), &muted());
+
+    let n = app.processes.len();
+    let table = Table::new(list, top, list_height(n.min(PROCESSES), n > PROCESSES), 0.0);
+    table.heading("Processes");
+    let ids = table.names_end();
+    text_right("ID", ids, top + 11.0, 12.0, regular(), &muted());
+    for (i, p) in app.processes.iter().take(PROCESSES).enumerate() {
+        let y = table.line(i, &p.usage);
+        let w = text_right(&p.pid.to_string(), ids, y + 4.0, 13.0, regular(), &muted());
+        text_within(&p.name, table.x, y + 4.0, ids - w - 10.0 - table.x, 13.0, regular(), &ink());
+    }
+    if n > PROCESSES {
+        text(&format!("and {} more", n - PROCESSES), table.x, line_top(top, PROCESSES) + 4.0, 13.0, regular(), &muted());
+    }
+}
+
+/// A card with a heading, and lines with a bar and one or two numbers.
+struct Table {
+    x: f64,
+    top: f64,
+    /// The right edge of each column of numbers.
+    columns: Vec<(&'static str, f64)>,
+}
+
+impl Table {
+    const COLUMN: f64 = 82.0;
+
+    fn new(list: &ProcessList, top: f64, height: f64, margin: f64) -> Self {
+        card(rect(PAD, top, FULL, height), false);
+        let (right, n) = (PAD + FULL - INSET - margin, list.columns.len());
+        let columns = list.columns.iter().enumerate().map(|(i, c)| (*c, right - Self::COLUMN * (n - 1 - i) as f64)).collect();
+        Self { x: PAD + INSET, top, columns }
+    }
+
+    fn heading(&self, s: &str) {
+        text(s, self.x, self.top + 10.0, 13.0, semibold(), &ink());
+        for (name, right) in &self.columns {
+            text_right(name, *right, self.top + 11.0, 12.0, regular(), &muted());
+        }
+    }
+
+    fn message(&self, s: &str) {
+        text(s, self.x, line_top(self.top, 0) + 4.0, 13.0, regular(), &muted());
+    }
+
+    /// Where names have to end.
+    fn names_end(&self) -> f64 {
+        self.columns[0].1 - Self::COLUMN + 8.0
+    }
+
+    /// Draws the bar and numbers of one line and returns its top.
+    fn line(&self, i: usize, usage: &Usage) -> f64 {
+        let y = line_top(self.top, i);
+        let w = (usage.share * (FULL - 2.0 * INSET + 12.0)).max(4.0);
+        round_fill(rect(self.x - 6.0, y + 2.0, w, 21.0), 4.0, &tint(Tint::Main).colorWithAlphaComponent(0.25));
+        for (v, (_, right)) in usage.values.iter().zip(&self.columns) {
+            text_right(v, *right, y + 4.0, 13.0, semibold(), &ink());
+        }
+        y
     }
 }
 

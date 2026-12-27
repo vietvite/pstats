@@ -81,11 +81,11 @@ fn paint(slots: &[Slot], lit: Option<&str>, outer: f64, y: f64) {
         if lit == Some(span.item) {
             round_fill(rect(span.x, y, span.w, HEIGHT), 5.0, &shade(0.18));
         }
-        let (c, color) = (&s.chip, text_color(s.chip.warn, ink()));
+        // Solid, unlike the label color, which lets the menu bar shine through and looks gray.
+        let (c, color) = (&s.chip, text_color(s.chip.warn, NSColor::textColor()));
         let (top, low) = sizes(c.pair);
-        let faded = if c.pair { color.clone() } else { color.colorWithAlphaComponent(0.75) };
-        for (s, size, color, dy) in [(&c.top, top, &faded, 0.0), (&c.low, low, &color, if c.pair { 10.0 } else { 8.0 })] {
-            let s = styled(s, size, semibold(), color);
+        for (s, size, dy) in [(&c.top, top, 0.0), (&c.low, low, if c.pair { 10.0 } else { 8.0 })] {
+            let s = styled(s, size, semibold(), &color);
             // Pairs line up on the left so their arrows or letters stay put.
             let dx = if c.pair { PAD } else { (span.w - s.size().width) / 2.0 };
             s.drawAtPoint(NSPoint::new(span.x + dx, y + dy - 0.5));
@@ -130,17 +130,7 @@ define_class!(
         fn draw(&self, _: NSRect) {
             let outer = self.bounds().size.width;
             round_fill(self.bounds(), 10.0, &shade(0.08));
-            with_app(|a| {
-                let slots = a.slots();
-                paint(&slots, self.ivars().get(), outer, 12.0);
-                // Grips show that these can be dragged.
-                for s in spans(&slots, outer) {
-                    for i in 0..6 {
-                        let (dx, dy) = ((i % 3) as f64 * 4.0 - 5.0, (i / 3) as f64 * 4.0);
-                        round_fill(rect(s.x + s.w / 2.0 + dx, 40.0 + dy, 2.0, 2.0), 1.0, &muted());
-                    }
-                }
-            });
+            with_app(|a| paint(&a.slots(), self.ivars().get(), outer, (self.bounds().size.height - HEIGHT) / 2.0));
         }
 
         #[unsafe(method(mouseDown:))]

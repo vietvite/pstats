@@ -21,19 +21,33 @@ use objc2_foundation::*;
 use crate::config::{Config, INTERVALS};
 use crate::history::History;
 use crate::monitor::{ALL, Monitor, items};
-use crate::processes::Process;
+use crate::processes;
 use panel::PanelView;
 use settings::Settings;
 use strip::{Slot, Span};
 
-type View = Option<&'static dyn Monitor>;
+/// What the panel shows.
+#[derive(Clone)]
+enum View {
+    Rows,
+    Detail(&'static dyn Monitor),
+    /// The processes of the app with this name, opened from a detail view.
+    App(&'static dyn Monitor, String),
+}
+
+impl View {
+    /// The stat whose apps it needs.
+    fn monitor(&self) -> Option<&'static dyn Monitor> {
+        match self { Self::Rows => None, Self::Detail(m) | Self::App(m, _) => Some(*m) }
+    }
+}
 
 /// The background jobs, started once the app is ready. Both get the seconds between updates.
 #[derive(Clone, Copy)]
 pub struct Jobs {
     pub sample: fn(Arc<AtomicU64>),
-    /// Also told which detail view is open.
-    pub watch_processes: fn(Receiver<View>, Arc<AtomicU64>),
+    /// Also told whose apps are on screen.
+    pub watch_apps: fn(Receiver<Option<&'static dyn Monitor>>, Arc<AtomicU64>),
 }
 
 thread_local!(static APP: OnceCell<Retained<App>> = const { OnceCell::new() });
@@ -61,12 +75,11 @@ pub struct Ivars {
     interval: Arc<AtomicU64>,
     config: RefCell<Config>,
     history: RefCell<History>,
-    /// The open detail view, or None for the rows.
-    view: Cell<View>,
-    /// Tells the process job about `view`.
-    views: OnceCell<Sender<View>>,
-    /// None until the open detail view has its first list.
-    processes: RefCell<Option<Vec<Process>>>,
+    view: RefCell<View>,
+    /// Tells the app job about `view`.
+    views: OnceCell<Sender<Option<&'static dyn Monitor>>>,
+    /// Every app for the open stat, or None until the first list is in.
+    apps: RefCell<Option<Vec<processes::App>>>,
     item: OnceCell<Retained<NSStatusItem>>,
     /// What the menu bar item shows now, to skip needless redraws.
     drawn: RefCell<Option<(Vec<Slot>, Option<&'static str>)>>,
@@ -95,7 +108,7 @@ define_class!(
             let (jobs, interval) = (iv.jobs, iv.interval.clone());
             std::thread::spawn(move || (jobs.sample)(interval));
             let interval = iv.interval.clone();
-            std::thread::spawn(move || (jobs.watch_processes)(views, interval));
+            std::thread::spawn(move || (jobs.watch_apps)(views, interval));
         }
     }
 
@@ -105,7 +118,7 @@ define_class!(
             // A click on another stat may have reopened the panel already.
             if !self.is_open() {
                 self.ivars().closed_at.set(Some(Instant::now()));
-                self.set_view(None);
+                self.set_view(View::Rows);
                 self.end_session();
                 self.draw_item();
             }
@@ -144,13 +157,32 @@ define_class!(
 
         #[unsafe(method(openDetail:))]
         fn open_detail(&self, sender: &NSButton) {
-            self.set_view(ALL.get(sender.tag() as usize).copied());
-            self.arrange_panel();
+            if let Some(monitor) = ALL.get(sender.tag() as usize) {
+                self.set_view(View::Detail(*monitor));
+                self.arrange_panel();
+            }
         }
 
-        #[unsafe(method(closeDetail:))]
-        fn close_detail(&self, _: Option<&AnyObject>) {
-            self.set_view(None);
+        #[unsafe(method(openApp:))]
+        fn open_app(&self, sender: &NSButton) {
+            let name = {
+                let apps = self.ivars().apps.borrow();
+                processes::busiest(apps.as_deref().unwrap_or_default()).nth(sender.tag() as usize).map(|a| a.owner.name.clone())
+            };
+            let monitor = self.ivars().view.borrow().monitor();
+            if let (Some(monitor), Some(name)) = (monitor, name) {
+                self.set_view(View::App(monitor, name));
+                self.arrange_panel();
+            }
+        }
+
+        #[unsafe(method(goBack:))]
+        fn go_back(&self, _: Option<&AnyObject>) {
+            let back = match &*self.ivars().view.borrow() {
+                View::App(monitor, _) => View::Detail(*monitor),
+                _ => View::Rows,
+            };
+            self.set_view(back);
             self.arrange_panel();
         }
 
@@ -208,9 +240,9 @@ impl App {
             interval: Arc::new(AtomicU64::new(config.interval)),
             config: RefCell::new(config),
             history: Default::default(),
-            view: Cell::new(None),
+            view: RefCell::new(View::Rows),
             views: OnceCell::new(),
-            processes: Default::default(),
+            apps: Default::default(),
             item: OnceCell::new(),
             drawn: Default::default(),
             picked: Cell::new(""),
@@ -243,10 +275,10 @@ impl App {
         }
     }
 
-    pub fn show_processes(&self, monitor: &'static dyn Monitor, list: Vec<Process>) {
+    pub fn show_apps(&self, monitor: &'static dyn Monitor, apps: Vec<processes::App>) {
         // A late list may belong to a view that has closed since.
-        if self.ivars().view.get().is_some_and(|v| v.id() == monitor.id()) {
-            *self.ivars().processes.borrow_mut() = Some(list);
+        if self.ivars().view.borrow().monitor().is_some_and(|v| v.id() == monitor.id()) {
+            *self.ivars().apps.borrow_mut() = Some(apps);
             self.arrange_panel();
         }
     }
@@ -395,10 +427,11 @@ impl App {
 
     fn set_view(&self, view: View) {
         let iv = self.ivars();
-        if iv.view.replace(view).map(|v| v.id()) != view.map(|v| v.id()) {
-            iv.processes.take();
+        let monitor = view.monitor();
+        if iv.view.replace(view).monitor().map(|v| v.id()) != monitor.map(|v| v.id()) {
+            iv.apps.take();
             if let Some(tell) = iv.views.get() {
-                tell.send(view).ok();
+                tell.send(monitor).ok();
             }
         }
     }
@@ -419,7 +452,7 @@ impl App {
         if let Some(s) = spans.iter().find(|s| s.item == self.ivars().picked.get()) {
             (anchor.origin.x, anchor.size.width) = (s.x, s.w);
         }
-        self.set_view(None);
+        self.set_view(View::Rows);
         self.arrange_panel();
         let (popover, view) = self.popover();
         popover.showRelativeToRect_ofView_preferredEdge(anchor, &button, NSRectEdge::MinY);

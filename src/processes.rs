@@ -1,9 +1,10 @@
-//! The processes that use the most of each stat. Read only while a detail view is open.
+//! The apps that use the most of each stat, and their processes. Read only while a detail view is open.
 use std::collections::HashMap;
 use std::process::{Command, Stdio};
 use std::time::Instant;
 
 use crate::format::{memory, rate};
+use crate::owner::{self, Kind, Owner};
 use crate::sys;
 
 pub const TOP: usize = 10;
@@ -22,7 +23,7 @@ pub struct ProcessList {
 }
 
 pub static CPU: ProcessList = ProcessList {
-    title: "Top 10 by CPU",
+    title: "Top 10 apps by CPU",
     columns: &["CPU"],
     read: || ps(|_, _, cpu| Some([cpu, 0])),
     grows: true,
@@ -30,7 +31,7 @@ pub static CPU: ProcessList = ProcessList {
 };
 
 pub static MEMORY: ProcessList = ProcessList {
-    title: "Top 10 by memory",
+    title: "Top 10 apps by memory",
     columns: &["Memory"],
     read: || ps(|pid, resident, _| Some([sys::usage(pid).map_or(resident, |u| u.memory), 0])),
     grows: false,
@@ -38,7 +39,7 @@ pub static MEMORY: ProcessList = ProcessList {
 };
 
 pub static DISK: ProcessList = ProcessList {
-    title: "Top 10 by disk use",
+    title: "Top 10 apps by disk use",
     columns: &["Read", "Write"],
     read: || ps(|pid, _, _| sys::usage(pid).map(|u| [u.disk_read, u.disk_write])),
     grows: true,
@@ -46,7 +47,7 @@ pub static DISK: ProcessList = ProcessList {
 };
 
 pub static NETWORK: ProcessList = ProcessList {
-    title: "Top 10 by network",
+    title: "Top 10 apps by network",
     columns: &["↑ Up", "↓ Down"],
     read: || nettop(&run("/usr/bin/nettop", &["-P", "-L", "1", "-n", "-x", "-t", "external", "-J", "bytes_in,bytes_out"])),
     grows: true,
@@ -54,7 +55,7 @@ pub static NETWORK: ProcessList = ProcessList {
 };
 
 pub static GPU: ProcessList = ProcessList {
-    title: "Top 10 by GPU",
+    title: "Top 10 apps by GPU",
     columns: &["GPU"],
     read: || sys::gpu_times().into_iter().filter_map(|(id, owner, ns)| {
         let (pid, name) = owner.strip_prefix("pid ")?.split_once(", ")?;
@@ -65,21 +66,56 @@ pub static GPU: ProcessList = ProcessList {
 };
 
 pub static POWER: ProcessList = ProcessList {
-    title: "Top 10 by CPU power",
+    title: "Top 10 apps by CPU power",
     columns: &["Power"],
     read: || ps(|pid, _, _| sys::usage(pid).map(|u| [u.energy_nj, 0])),
     grows: true,
     show: |nj| format!("{:.2} W", nj / 1e9),
 };
 
-/// One row of a top 10 list.
+/// An app, or a part of macOS, with everything it runs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct App {
+    pub owner: Owner,
+    pub usage: Usage,
+    /// The busiest first.
+    pub processes: Vec<Process>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Process {
+    pub pid: i32,
     pub name: String,
-    /// Compared with the first row, from 0 to 1.
+    pub usage: Usage,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Usage {
+    /// Compared with the first in the same list, from 0 to 1.
     pub share: f64,
     /// One for each column.
     pub values: Vec<String>,
+}
+
+impl App {
+    /// A few words after the name.
+    pub fn about(&self) -> String {
+        match (&self.processes[..], &self.owner.kind) {
+            ([one], Kind::MacOs) if one.name != self.owner.name => one.name.clone(),
+            ([_], Kind::MacOs) => "macOS".into(),
+            ([_], _) => String::new(),
+            _ => self.count(),
+        }
+    }
+
+    pub fn count(&self) -> String {
+        match self.processes.len() { 1 => "1 process".into(), n => format!("{n} processes") }
+    }
+}
+
+/// The rows of a top 10 list.
+pub fn busiest(apps: &[App]) -> impl Iterator<Item = &App> {
+    apps.iter().filter(|a| a.usage.share > 0.0).take(TOP)
 }
 
 struct Count {
@@ -104,8 +140,13 @@ impl Snapshot {
         Self { list, at: Instant::now(), counts }
     }
 
-    /// The top 10, or None when it takes an earlier snapshot to tell.
-    pub fn top(&self, before: Option<&Self>) -> Option<Vec<Process>> {
+    /// Every app, the busiest first, or None when it takes an earlier snapshot to tell.
+    pub fn apps(&self, before: Option<&Self>) -> Option<Vec<App>> {
+        Some(self.group(self.used(before)?, owner::find))
+    }
+
+    /// What each process used, per second if the numbers grow.
+    fn used(&self, before: Option<&Self>) -> Option<HashMap<i32, (&str, [f64; 2])>> {
         let secs = match before {
             _ if !self.list.grows => 1.0,
             Some(b) => self.at.saturating_duration_since(b.at).as_secs_f64().max(0.001),
@@ -125,17 +166,35 @@ impl Snapshot {
                 sum[i] += c.used[i].saturating_sub(start[i]) as f64 / secs;
             }
         }
+        Some(used)
+    }
+
+    fn group(&self, used: HashMap<i32, (&str, [f64; 2])>, find: impl Fn(i32, &str) -> (Owner, String)) -> Vec<App> {
+        type Row = (i32, String, [f64; 2]);
+        let mut owners: HashMap<String, (Owner, [f64; 2], Vec<Row>)> = HashMap::new();
+        for (pid, (name, v)) in used {
+            let (owner, program) = find(pid, name);
+            let (_, sum, rows) = owners.entry(owner.name.clone()).or_insert((owner, [0.0; 2], vec![]));
+            *sum = [sum[0] + v[0], sum[1] + v[1]];
+            rows.push((pid, program, v));
+        }
         let total = |v: &[f64; 2]| v[0] + v[1];
-        let mut all: Vec<_> = used.into_iter().filter(|(_, (_, v))| total(v) > 0.0).collect();
-        all.sort_by(|(p, (_, a)), (q, (_, b))| total(b).total_cmp(&total(a)).then(p.cmp(q)));
-        all.truncate(TOP);
-        let most = all.first().map_or(1.0, |(_, (_, v))| total(v));
-        Some(all.into_iter().map(|(pid, (name, v))| Process {
-            // The system's lists cut long names short.
-            name: sys::program(pid).unwrap_or(name.into()),
-            share: total(&v) / most,
+        let mut owners: Vec<_> = owners.into_values().collect();
+        owners.sort_by(|(a, x, _), (b, y, _)| total(y).total_cmp(&total(x)).then_with(|| a.name.cmp(&b.name)));
+        let most = owners.first().map_or(0.0, |(_, v, _)| total(v));
+        owners.into_iter().map(|(owner, sum, mut rows)| {
+            rows.sort_by(|(p, _, x), (q, _, y)| total(y).total_cmp(&total(x)).then(p.cmp(q)));
+            let top = rows.first().map_or(0.0, |(_, _, v)| total(v));
+            let processes = rows.into_iter().map(|(pid, name, v)| Process { pid, name, usage: self.usage(v, top) }).collect();
+            App { owner, usage: self.usage(sum, most), processes }
+        }).collect()
+    }
+
+    fn usage(&self, v: [f64; 2], most: f64) -> Usage {
+        Usage {
+            share: if most > 0.0 { (v[0] + v[1]) / most } else { 0.0 },
             values: v[..self.list.columns.len()].iter().map(|&n| (self.list.show)(n)).collect(),
-        }).collect())
+        }
     }
 }
 
@@ -189,6 +248,11 @@ mod tests {
         Snapshot { list, at, counts }
     }
 
+    /// Stands in for asking macOS.
+    fn alone(_: i32, name: &str) -> (Owner, String) {
+        (Owner { name: name.into(), kind: Kind::Other }, name.into())
+    }
+
     #[test]
     fn reads_ps() {
         assert_eq!(ps_line("  631  2048  12:34.56 Window Server"), Some((631, 2_097_152, 754_560_000_000, "Window Server".into())));
@@ -209,20 +273,32 @@ mod tests {
         let before = shot(&DISK, start, &[(1, -1, "old", [9_000_000, 0]), (2, -2, "busy", [0, 0]), (3, -3, "gone", [5, 5]), (5, -5, "reused", [0, 0])]);
         let after = shot(&DISK, start + Duration::from_secs(2), &[
             (1, -1, "old", [11_000_000, 0]), (2, -2, "busy", [2_000_000, 6_000_000]), (4, -4, "new", [99_000_000, 0]), (5, -5, "other", [99_000_000, 0])]);
-        assert_eq!(after.top(None), None);
-        let top = after.top(Some(&before)).unwrap();
-        let rows: Vec<_> = top.iter().map(|p| (p.name.as_str(), p.share, p.values.join(" "))).collect();
+        assert_eq!(after.apps(None), None);
+        let all = after.group(after.used(Some(&before)).unwrap(), alone);
+        let rows: Vec<_> = busiest(&all).map(|a| (a.owner.name.as_str(), a.usage.share, a.usage.values.join(" "))).collect();
         assert_eq!(rows, [("busy", 1.0, "1.0 MB/s 3.0 MB/s".into()), ("old", 0.25, "1.0 MB/s 0 KB/s".into())]);
+        assert_eq!(all.len(), 4, "idle apps stay, for the one that is open");
     }
 
     #[test]
-    fn adds_up_gpu_connections_and_stops_at_ten() {
+    fn adds_up_connections_and_processes() {
         let start = Instant::now();
-        let before = shot(&GPU, start, &[(1, -7, "a", [0, 0]), (2, -7, "a", [0, 0])]);
-        let after = shot(&GPU, start + Duration::from_secs(1), &[(1, -7, "a", [100_000_000, 0]), (2, -7, "a", [150_000_000, 0])]);
-        assert_eq!(after.top(Some(&before)).unwrap()[0].values, ["25.0%"]);
-        let many: Vec<_> = (1..30).map(|i| (i, -(i as i32), "m", [i << 20, 0])).collect();
-        let top = shot(&MEMORY, start, &many).top(None).unwrap();
-        assert_eq!((top.len(), top[0].values[0].as_str()), (TOP, "29 MB"));
+        let before = shot(&GPU, start, &[(1, -7, "a", [0, 0]), (2, -7, "a", [0, 0]), (3, -8, "b", [0, 0])]);
+        let after = shot(&GPU, start + Duration::from_secs(1),
+            &[(1, -7, "a", [100_000_000, 0]), (2, -7, "a", [150_000_000, 0]), (3, -8, "b", [50_000_000, 0])]);
+        let safari = |_: i32, name: &str| (Owner { name: "Safari".into(), kind: Kind::App("/Safari.app".into()) }, name.to_string());
+        let all = after.group(after.used(Some(&before)).unwrap(), safari);
+        assert_eq!((all.len(), all[0].usage.values[0].as_str(), all[0].about()), (1, "30.0%", "2 processes".into()));
+        let own: Vec<_> = all[0].processes.iter().map(|p| (p.pid, p.usage.share, p.usage.values[0].as_str())).collect();
+        assert_eq!(own, [(-7, 1.0, "25.0%"), (-8, 0.2, "5.0%")]);
+    }
+
+    #[test]
+    fn lists_ten() {
+        let names: Vec<_> = (1..30).map(|i| format!("m{i}")).collect();
+        let many: Vec<_> = (1..30).map(|i| (i, -(i as i32), names[i as usize - 1].as_str(), [i << 20, 0])).collect();
+        let shot = shot(&MEMORY, Instant::now(), &many);
+        let all = shot.group(shot.used(None).unwrap(), alone);
+        assert_eq!((busiest(&all).count(), all[0].usage.values[0].as_str()), (TOP, "29 MB"));
     }
 }

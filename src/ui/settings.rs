@@ -10,7 +10,7 @@ use super::strip::StripView;
 use crate::config::{Config, INTERVALS, MAX_ITEMS};
 use crate::monitor::{ALL, items};
 
-const SIZE: NSSize = NSSize::new(580.0, 548.0);
+const SIZE: NSSize = NSSize::new(580.0, 540.0);
 const LEFT: f64 = 24.0;
 const WIDTH: f64 = SIZE.width - 2.0 * LEFT;
 const ROW: f64 = 38.0;
@@ -75,13 +75,13 @@ impl Settings {
         count.setAlignment(NSTextAlignment::Right);
         put(&count, LEFT + WIDTH - 200.0, 52.0, 200.0, 18.0);
         let strip = StripView::new(mtm);
-        put(&strip, LEFT, 78.0, WIDTH, 60.0);
+        put(&strip, LEFT, 78.0, WIDTH, 52.0);
 
-        put(&title("Use this stat", 13.0), LEFT, 160.0, 180.0, 18.0);
-        put(&title("Show in the menu bar", 13.0), LEFT + 190.0, 160.0, 300.0, 18.0);
+        put(&title("Use this stat", 13.0), LEFT, 152.0, 180.0, 18.0);
+        put(&title("Show in the menu bar", 13.0), LEFT + 190.0, 152.0, 300.0, 18.0);
         let (mut monitors, mut boxes) = (vec![], vec![]);
         for (row, monitor) in ALL.iter().enumerate() {
-            let y = 184.0 + ROW * row as f64;
+            let y = 176.0 + ROW * row as f64;
             line(y);
             let b = check(monitor.name(), sel!(toggleMonitor:), row);
             b.setFont(Some(&NSFont::boldSystemFontOfSize(13.0)));
@@ -93,7 +93,7 @@ impl Settings {
                 boxes.push(b);
             }
         }
-        let end = 184.0 + ROW * ALL.len() as f64;
+        let end = 176.0 + ROW * ALL.len() as f64;
         line(end);
 
         put(&title("Update every", 13.0), LEFT, end + 28.0, 100.0, 18.0);

@@ -3,6 +3,7 @@ mod config;
 mod format;
 mod history;
 mod monitor;
+mod owner;
 mod processes;
 mod sys;
 mod ui;
@@ -34,8 +35,8 @@ fn sample_forever(interval: Arc<AtomicU64>) {
     }
 }
 
-/// Lists the busiest processes for whichever detail view is open. `views` says when that changes.
-fn watch_processes(views: Receiver<Option<&'static dyn Monitor>>, interval: Arc<AtomicU64>) {
+/// Lists the busiest apps for whichever detail view is open. `views` says when that changes.
+fn watch_apps(views: Receiver<Option<&'static dyn Monitor>>, interval: Arc<AtomicU64>) {
     let mut open: Option<(&'static dyn Monitor, Snapshot)> = None;
     loop {
         let wait = match open {
@@ -48,8 +49,8 @@ fn watch_processes(views: Receiver<Option<&'static dyn Monitor>>, interval: Arc<
             Ok(Some(monitor)) => {
                 let first = Snapshot::take(monitor.processes());
                 // Rates take a second reading. The first ones should not wait for a slow refresh.
-                match first.top(None) {
-                    Some(top) => ui::on_main(move |app| app.show_processes(monitor, top)),
+                match first.apps(None) {
+                    Some(apps) => ui::on_main(move |app| app.show_apps(monitor, apps)),
                     None => std::thread::sleep(Duration::from_secs(1)),
                 }
                 open = Some((monitor, first));
@@ -63,9 +64,9 @@ fn watch_processes(views: Receiver<Option<&'static dyn Monitor>>, interval: Arc<
 fn refresh(open: &mut Option<(&'static dyn Monitor, Snapshot)>) {
     let Some((monitor, before)) = open else { return };
     let (monitor, now) = (*monitor, Snapshot::take(monitor.processes()));
-    let top = now.top(Some(before)).unwrap_or_default();
+    let apps = now.apps(Some(before)).unwrap_or_default();
     *before = now;
-    ui::on_main(move |app| app.show_processes(monitor, top));
+    ui::on_main(move |app| app.show_apps(monitor, apps));
 }
 
 /// `pstats --print` shows one sample in the terminal, to check the sensors without the UI.
@@ -81,8 +82,9 @@ fn print_sample() -> Result<(), Box<dyn std::error::Error>> {
         let before = Snapshot::take(monitor.processes());
         std::thread::sleep(Duration::from_secs(1));
         println!("{}, top 3:", monitor.name());
-        for p in Snapshot::take(monitor.processes()).top(Some(&before)).unwrap_or_default().iter().take(3) {
-            println!("  {:28} {}", p.name, p.values.join("  "));
+        let apps = Snapshot::take(monitor.processes()).apps(Some(&before)).unwrap_or_default();
+        for a in processes::busiest(&apps).take(3) {
+            println!("  {:28} {:22} {}", a.owner.name, a.usage.values.join("  "), a.about());
         }
     }
     Ok(())
@@ -92,6 +94,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::args().nth(1).as_deref() == Some("--print") {
         return print_sample();
     }
-    ui::run(ui::Jobs { sample: sample_forever, watch_processes });
+    ui::run(ui::Jobs { sample: sample_forever, watch_apps });
     Ok(())
 }

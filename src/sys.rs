@@ -1,6 +1,7 @@
-//! Per-process counters from macOS. `usage` and `gpu_times` are adapted from macmon's process list:
+//! Per-process counters from macOS. `usage`, `responsible` and `gpu_times` are adapted from macmon's process list:
 //! MIT License, Copyright (c) 2024 vladkens, https://github.com/vladkens/macmon
 use std::ffi::{c_char, c_int, c_void};
+use std::sync::LazyLock;
 
 use objc2::rc::{Retained, autoreleasepool};
 use objc2_foundation::*;
@@ -21,12 +22,22 @@ pub fn usage(pid: i32) -> Option<Usage> {
     ok.then(|| Usage { memory: r[9], disk_read: r[18], disk_write: r[19], energy_nj: r[42] })
 }
 
-/// The full name of the program a process runs.
+/// The path of the program a process runs.
 pub fn program(pid: i32) -> Option<String> {
     let mut buf = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
     let len = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
-    let path = String::from_utf8_lossy(&buf[..len.max(0) as usize]);
-    path.rsplit('/').next().filter(|n| !n.is_empty()).map(String::from)
+    (len > 0).then(|| String::from_utf8_lossy(&buf[..len as usize]).into_owned())
+}
+
+/// The process macOS holds responsible for another, such as Safari for its web pages. It answers
+/// for the current user's processes only.
+pub fn responsible(pid: i32) -> Option<i32> {
+    // Apple doesn't document this call, so look it up: without it, apps still count by their path.
+    static CALL: LazyLock<Option<extern "C" fn(c_int) -> c_int>> = LazyLock::new(|| unsafe {
+        let call = libc::dlsym(libc::RTLD_DEFAULT, c"responsibility_get_pid_responsible_for_pid".as_ptr());
+        (!call.is_null()).then(|| std::mem::transmute(call))
+    });
+    CALL.map(|call| call(pid)).filter(|&p| p > 0)
 }
 
 #[link(name = "IOKit", kind = "framework")]
