@@ -1,4 +1,4 @@
-//! Pstats: live Mac stats in the menu bar, with a panel for all of them.
+//! Pstats: live Mac stats in the menu bar, with a panel for the details.
 mod stats;
 mod ui;
 
@@ -6,24 +6,16 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-fn cores(s: &macmon::SocInfo) -> (u32, u32) {
-    (s.cpu_tiers.iter().map(|t| u32::from(t.cores)).sum(), s.gpu_cores.into())
-}
-
 /// Reads the sensors off the main thread and hands each sample to the UI.
 fn sample_forever(interval: Arc<AtomicU64>) {
-    let mut sampler = match macmon::Sampler::new() {
+    let mut sampler = match macmon::Sampler::new().map_err(|e| e.to_string()) {
         Ok(s) => s,
-        Err(e) => return ui::on_main({ let e = e.to_string(); move |app| app.fail(&e) }),
+        Err(e) => return ui::on_main(move |app| app.fail(&e)),
     };
-    let (cpu, gpu) = cores(sampler.get_soc_info());
     let mut wait = 500; // show something quickly after launch
     loop {
         match sampler.get_metrics(wait) {
-            Ok(m) => {
-                let readings = stats::read(&m, cpu, gpu);
-                ui::on_main(move |app| app.update(readings));
-            }
+            Ok(m) => ui::on_main(move |app| app.update(m)),
             Err(e) => {
                 eprintln!("pstats: sample failed: {e}");
                 std::thread::sleep(Duration::from_secs(1));
@@ -33,17 +25,24 @@ fn sample_forever(interval: Arc<AtomicU64>) {
     }
 }
 
-fn main() {
-    // `pstats --print` shows one sample in the terminal, to check the sensors without the UI.
+/// `pstats --print` shows one sample in the terminal, to check the sensors without the UI.
+fn print_sample() -> Result<(), Box<dyn std::error::Error>> {
+    let mut s = macmon::Sampler::new()?;
+    println!("{}", s.get_soc_info().chip_name);
+    let m = s.get_metrics(1000)?;
+    for stat in &stats::STATS {
+        let c = stats::chip(stat.id, &m);
+        println!("{:9} {:8} {}", stat.id, c.top, c.low);
+    }
+    println!("watts     system {:.1}, chip {:.1}, CPU {:.1}, GPU {:.1}", m.sys_power, m.chip_power, m.cpu_power, m.gpu_power);
+    println!("{}", stats::verdict(&m, &Default::default()).0);
+    Ok(())
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::args().nth(1).as_deref() == Some("--print") {
-        let mut s = macmon::Sampler::new().expect("cannot read the sensors");
-        let (cpu, gpu) = cores(s.get_soc_info());
-        println!("{}", s.get_soc_info().chip_name);
-        let m = s.get_metrics(1000).expect("cannot read a sample");
-        for (stat, r) in stats::STATS.iter().zip(stats::read(&m, cpu, gpu)) {
-            println!("{:16} {:6} {} {}", stat.name, r.mini, r.value, r.note);
-        }
-        return;
+        return print_sample();
     }
     ui::run(sample_forever);
+    Ok(())
 }

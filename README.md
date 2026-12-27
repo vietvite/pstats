@@ -1,6 +1,6 @@
 # Pstats
 
-Live Mac stats in the menu bar, for an M4 Pro on macOS 15.7 or later. Up to 10 stats show at once. Click one to see all 13.
+Live Mac stats in the menu bar, for an M4 Pro on macOS 15.7 or later. Up to 10 stats sit close together. Click one to open a panel with the details.
 
 ## Build and run
 
@@ -17,8 +17,8 @@ To check the sensors in the terminal: `Pstats.app/Contents/MacOS/pstats --print`
 
 ## Where things are
 
-- `src/stats.rs`: the stats, how each value is shown, and the settings rules, with tests
-- `src/ui.rs`: the menu bar items, the panel and the settings window
+- `src/stats.rs`: the stats, how each value reads, what counts as a problem, and the settings rules, with tests
+- `src/ui.rs`: the menu bar item, the panel and the settings window
 - `src/main.rs`: startup and the sensor loop
 - `build.sh`: tests, builds and signs `Pstats.app`
 
