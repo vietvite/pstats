@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-label="Pstats logo">
+<defs>
+<clipPath id="tile"><path d="M100 360C100 172 172 100 360 100H664C852 100 924 172 924 360V664C924 852 852 924 664 924H360C172 924 100 852 100 664Z"/></clipPath>
+<radialGradient id="bloom"><stop offset="0" stop-color="#4a96ff" stop-opacity=".8"/><stop offset=".3" stop-color="#2f74f0" stop-opacity=".42"/><stop offset=".65" stop-color="#2359cc" stop-opacity=".12"/><stop offset="1" stop-color="#1a45b0" stop-opacity="0"/></radialGradient>
+<radialGradient id="halo"><stop offset="0" stop-color="#e4f1ff" stop-opacity=".9"/><stop offset=".35" stop-color="#86beff" stop-opacity=".5"/><stop offset="1" stop-color="#3d8bff" stop-opacity="0"/></radialGradient>
+<linearGradient id="line"><stop offset="0" stop-color="#6fb0ff" stop-opacity="0"/><stop offset=".22" stop-color="#8cc2ff" stop-opacity=".9"/><stop offset=".5" stop-color="#fff"/><stop offset=".78" stop-color="#8cc2ff" stop-opacity=".9"/><stop offset="1" stop-color="#6fb0ff" stop-opacity="0"/></linearGradient>
+</defs>
+<g clip-path="url(#tile)"><path d="M100 360C100 172 172 100 360 100H664C852 100 924 172 924 360V664C924 852 852 924 664 924H360C172 924 100 852 100 664Z" fill="#000"/><g id="light">
+<ellipse cx="512" cy="100" rx="410" ry="170" fill="url(#bloom)"/>
+<ellipse cx="512" cy="100" rx="310" ry="52" fill="url(#halo)"/>
+<ellipse cx="512" cy="100" rx="290" ry="6" fill="url(#line)"/>
+</g><use href="#light" transform="matrix(1 0 0 -1 0 1024)"/></g>
+<path d="M629 629L712 712" stroke="#f5f8fc" stroke-width="72" stroke-linecap="round"/>
+<circle cx="490" cy="490" r="196" fill="#182238" stroke="#f5f8fc" stroke-width="44"/>
+<path d="M30 -146L-98 26H-20L-34 146L98 -40H18Z" transform="translate(490 490) scale(.9)" fill="#ffc928" stroke="#ffc928" stroke-width="20" stroke-linejoin="round"/>
+</svg>

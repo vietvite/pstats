@@ -20,8 +20,10 @@ fi
 
 cargo test --locked --release
 cargo build --locked --release
-mkdir -p Pstats.app/Contents/MacOS
+mkdir -p Pstats.app/Contents/MacOS Pstats.app/Contents/Resources
 cp Info.plist Pstats.app/Contents/
+cp assets/Pstats.icns Pstats.app/Contents/Resources/
 cp target/release/pstats Pstats.app/Contents/MacOS/
 codesign --force --sign - Pstats.app
+touch Pstats.app # so Finder shows a new icon
 echo "Built $root/Pstats.app"

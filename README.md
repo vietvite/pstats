@@ -25,6 +25,7 @@ Data flows one way: sensors, then a sample, then a description of what to show, 
 - `src/history.rs`: the last minute of samples. `src/config.rs`: the settings and their rules. `src/format.rs`: how numbers read.
 - `src/main.rs`: startup and the two background threads, one for sensors and one that records app use.
 - `build.sh`: tests, builds and signs `Pstats.app`
+- `assets/`: the app icon. `Pstats.icns` is made from `logo.svg`.
 
 To add a stat, write a file in `src/monitor/` that implements `Monitor` and list it in `ALL` in `src/monitor.rs`. The menu bar, panel, detail view and settings pick it up.
 
