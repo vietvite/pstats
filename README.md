@@ -1,6 +1,8 @@
 # Pstats
 
-Live Mac stats in the menu bar, for an M4 Pro on macOS 15.7 or later. Up to 10 stats sit close together. Click one to open a panel, and click a row there to see more, including the 10 apps that use the most. Click an app to see its processes. Drag a stat in the menu bar or in Settings to move it.
+Live Mac stats in the menu bar, for macOS 15.7 or later. Up to 10 stats sit close together. Click one to open a panel, and click a row there to see more, including the 10 apps that use the most. Click an app to see its processes. Drag a stat in the menu bar or in Settings to move it.
+
+![alt text](./images/0-stats.png)
 
 ## Build and run
 
@@ -38,7 +40,3 @@ To add a stat, write a file in `src/monitor/` that implements `Monitor` and list
 - On macOS 27, dragging may only work in Settings.
 
 Sensor readings come from [macmon](https://github.com/vladkens/macmon). It uses private Apple interfaces, so a macOS update could break a reading. Parts of `src/sys.rs` are adapted from it, under the license in `LICENSE-macmon`.
-
-## Files
-
-The script and Pstats write only inside `~/claude-ws`. Settings are in `~/claude-ws/pstats/settings.json`. macOS may save its own small records elsewhere, such as menu bar icon positions.
